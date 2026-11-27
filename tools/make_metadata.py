@@ -24,6 +24,15 @@ and a missing one is a missing block. Every assets/music/*.mid, because
 music_init scans the directory it finds them in. Not MUSIC.md, which is
 provenance for humans, and not manifest.json, which get_music.py writes
 and nothing at runtime reads.
+
+And ulp/pathfind.bin, the program the ESP32-P4's low power core runs
+(claudeplans/pathfinding.md). It is listed here rather than swept from a
+directory because there is exactly one of it and it is built, not stored:
+`make ulp` writes it into build/ulp, and the app loads it off the card at
+startup. An install without it is not a broken app -- the game plays
+without pathfinding and says so on the log -- but it is an install that
+silently lost the feature, which is the kind of thing a generated list
+exists to make impossible.
 """
 
 import json
@@ -44,7 +53,7 @@ SOURCES = (
 # Assets that are not swept from a directory, in the order they should
 # appear. app.so is the app itself; the icons are named by the "icon"
 # object instead and are not listed here.
-FIXED = ("app.so",)
+FIXED = ("app.so", "ulp/pathfind.bin")
 
 
 def wanted():

@@ -52,7 +52,7 @@ all: build
 # in every ordinary build (CMakeLists.txt, claudeplans F-108). Passed through
 # cmake, and the cache is re-primed each time so switching it does not
 # silently keep the previous setting.
-build: check
+build: check ulp
 	@echo "=== Building app.so ==="
 	mkdir -p $(BUILD)
 	cd $(BUILD) && cmake -DSM_STREAM_AUDIO=$(if $(STREAM_AUDIO),$(STREAM_AUDIO),0) -DSM_BOOT_DELAY_S=$(if $(BOOT_DELAY),$(BOOT_DELAY),0) .. && make
@@ -62,6 +62,33 @@ build: check
 	@if [ -n "$(BOOT_DELAY)" ] && [ "$(BOOT_DELAY)" != "0" ]; then \
 	  echo "*** THIS BUILD WAITS $(BOOT_DELAY)s AT BOOT (measurement run) ***"; fi
 	@echo "=== Build complete: $(BUILD)/app.so ==="
+
+# ---------------------------------------------------------------------
+# THE ULP PROGRAM (claudeplans/pathfinding.md)
+#
+# build/ulp/pathfind.bin is a FILE IN THE APP DIRECTORY and not part of
+# app.so: it is bare-metal RV32 for the ESP32-P4's low power core, built by
+# its own script (tools/build_ulp.sh) against its own linker script, from
+# sources that are compiled for two different CPUs at once. cmake cannot
+# express that, which is why this is a Makefile target and not another
+# entry in CMakeLists.txt.
+#
+# `build` depends on it because a stale blob is the worst kind of stale
+# artifact: the app starts, the coprocessor answers, and the routes it
+# finds are subtly wrong because the search the badge runs is not the
+# search in this checkout. tools/pathfindcheck.c is what proves the search
+# is right; this is what proves the badge is running it.
+# ---------------------------------------------------------------------
+ULP_SRCS := ulp/ulp_main.c ulp/ld/lp_core_riscv_mbox.ld \
+            main/game/pathfind_core.c main/game/pathfind_core.h \
+            include/graceloader_ulp.h include/sdkconfig.h tools/build_ulp.sh
+ULP_BIN  := $(BUILD)/ulp/pathfind.bin
+
+.PHONY: ulp
+ulp: $(ULP_BIN)
+
+$(ULP_BIN): $(ULP_SRCS)
+	bash tools/build_ulp.sh
 
 # Every symbol the app calls must be one graceloader exports, or the app
 # links fine and then silently refuses to start (tools/symcheck.sh).
@@ -100,9 +127,14 @@ main/world/dimension.c main/world/deepmine.c main/world/mineshaft.c \
                    synthengine3D/src/nbt.c
 MESHCHECK_SRCS  := tools/meshcheck.c $(PURE_SRCS)
 WORLDCHECK_SRCS := tools/worldcheck.c $(PURE_SRCS)
+# The coprocessor's search, on its own: it touches no world and no engine,
+# so it needs none of $(PURE_SRCS). -iquote and not -I for include/, which
+# is the vendored SDK -- a plain -I there would let its stdio.h shadow the
+# host libc's.
+PATHFINDCHECK_SRCS := tools/pathfindcheck.c main/game/pathfind_core.c
 
 .PHONY: check
-check: hostpurity lang metadata texcheck docscheck meshcheck worldcheck
+check: hostpurity lang metadata texcheck docscheck meshcheck worldcheck pathfindcheck
 
 # ---------------------------------------------------------------------
 # The translations. lang/*.txt is the source and main/i18n/strings_gen.*
@@ -167,6 +199,17 @@ worldcheck: $(LANG_GEN_C) $(LANG_GEN_H) $(FOLD_GEN_H)
 	mkdir -p $(BUILD)/host
 	$(HOSTCC) $(HOSTCFLAGS) $(WORLDCHECK_SRCS) -lm -o $(BUILD)/host/worldcheck
 	$(BUILD)/host/worldcheck
+
+# The A* the low power core runs, compiled for the host and run here. Same
+# source the LP core binary is built from, so this is the search the badge
+# will actually run rather than a description of it
+# (claudeplans/pathfinding.md, Part H).
+.PHONY: pathfindcheck
+pathfindcheck:
+	mkdir -p $(BUILD)/host
+	$(HOSTCC) $(HOSTCFLAGS) -iquote include -DGRACELOADER_ULP_LAYOUT_ONLY \
+	    $(PATHFINDCHECK_SRCS) -o $(BUILD)/host/pathfindcheck
+	$(BUILD)/host/pathfindcheck
 
 # SynthEngine3D, the 3D engine: not part of the template, added per app as a
 # git submodule (CMakeLists.txt builds it when synthengine3D/ is there, and is
@@ -278,6 +321,10 @@ endef
 push: build mode
 	@echo "=== Pushing app.so ==="
 	cd badgelink/tools; ./badgelink.sh $(BADGELINK_CONN) fs upload $(APP_INSTALL_PATH)/app.so ../../$(BUILD)/app.so
+	# ... and the coprocessor's program. It is 16 KiB, and a card left with a
+	# new app.so and the ULP blob from before it changed is a card where the
+	# animals walk slightly wrong and nothing on the screen says why.
+	cd badgelink/tools; ./badgelink.sh $(BADGELINK_CONN) fs upload $(APP_INSTALL_PATH)/ulp/pathfind.bin ../../$(ULP_BIN)
 	@echo "=== Pushed (assets untouched -- 'make install' for those) ==="
 
 # Pull the stream's own counters off the SD card. se_stream_stop() writes
@@ -317,6 +364,12 @@ install: build mode
 	$(call UPLOAD,metadata/icon32.png,$(APP_INSTALL_PATH)/icon32.png)
 	$(call UPLOAD,metadata/icon64.png,$(APP_INSTALL_PATH)/icon64.png)
 	$(call UPLOAD,$(BUILD)/app.so,$(APP_INSTALL_PATH)/app.so)
+	# The coprocessor's program, in its own directory beside the textures and
+	# the music (claudeplans/pathfinding.md). The app looks for it at
+	# <install>/ulp/pathfind.bin and plays without pathfinding, with the reason
+	# on the log, if it is not there.
+	cd badgelink/tools; ./badgelink.sh $(BADGELINK_CONN) fs mkdir $(APP_INSTALL_PATH)/ulp >/dev/null 2>&1 || true
+	$(call UPLOAD,$(ULP_BIN),$(APP_INSTALL_PATH)/ulp/pathfind.bin)
 	@echo "Textures: $(words $(TEXTURES))"
 	cd badgelink/tools; ./badgelink.sh $(BADGELINK_CONN) fs mkdir $(APP_INSTALL_PATH)/textures >/dev/null 2>&1 || true
 	@for t in $(TEXTURES); do \
@@ -432,12 +485,13 @@ APP_REPO_PATH ?= ../tanmatsu-app-repository/$(APP_SLUG_NAME)
 .PHONY: apprepo
 apprepo: build metadata
 	@echo "=== Updating app repository ==="
-	mkdir -p $(APP_REPO_PATH)/textures $(APP_REPO_PATH)/music
+	mkdir -p $(APP_REPO_PATH)/textures $(APP_REPO_PATH)/music $(APP_REPO_PATH)/ulp
 	cp metadata/metadata.json $(APP_REPO_PATH)/metadata.json
 	cp metadata/icon16.png $(APP_REPO_PATH)/icon16.png
 	cp metadata/icon32.png $(APP_REPO_PATH)/icon32.png
 	cp metadata/icon64.png $(APP_REPO_PATH)/icon64.png
 	cp $(BUILD)/app.so $(APP_REPO_PATH)/app.so
+	cp $(ULP_BIN) $(APP_REPO_PATH)/ulp/pathfind.bin
 	@for t in $(TEXTURES); do cp textures/$$t $(APP_REPO_PATH)/textures/$$t || exit 1; done; \
 	  echo "  $(words $(TEXTURES)) texture(s) copied"
 	@for m in $(MUSIC); do cp assets/music/$$m $(APP_REPO_PATH)/music/$$m || exit 1; done; \

@@ -4,6 +4,7 @@ tags
 *.old
 .cache
 .IDF_TOOLS_PATH
+.IDF_PATH
 REPOLAYOUT.md
 CLAUDE.md
 .vscode

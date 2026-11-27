@@ -204,6 +204,33 @@ typedef struct {
     // wherever it was facing and may turn at once, which nobody can tell
     // from the alternative.
     uint8_t     turn_cd;
+    // --- The route it is walking (claudeplans/pathfinding.md) ----------
+    //
+    // THE WAYPOINTS, not the pathfinding. Which cell a creature is walking to
+    // and how many are left is written here by game/pathfind.c and read here;
+    // the search that produced them runs on the low power core and this file
+    // never sees it. That split is what keeps mob.c pure: it steers towards a
+    // number somebody else computed, exactly as it steers towards a mate or a
+    // player it can see.
+    //
+    // WHO IT IS WALKING TO, as an id and not an index, for the same reason
+    // target_id is: 0 is the player, MOB_ROUTE_NONE is nobody, anything else
+    // is a creature's id. game/pathfind.c reads this to decide who to ask a
+    // route for and to notice that the mate a cow was after is now a different
+    // cow in the same slot.
+    //
+    // TRANSIENT, like turn_cd. A creature that comes back off the card is
+    // standing where it was standing and has no route, which is the honest
+    // answer and needs no new tag in the entity record.
+    uint32_t    route_goal;
+    float       route_x, route_z;  // the cell centre it is walking to
+    int16_t     route_y;           // its own level, for the report
+    uint8_t     route_left;        // waypoints queued, counting this one; 0 = none
+    // SET HERE when the body gets close enough to the waypoint, and acted on
+    // by game/pathfind.c on the next update. This is the whole reason a
+    // creature re-asks for a route once instead of every tick: nothing is
+    // re-solved while it still has waypoints it has not walked.
+    uint8_t     route_reached;
     uint8_t     say;       // mob_say_t, drained by the caller each tick
 } mob_t;
 
@@ -296,6 +323,21 @@ typedef enum {
 // costs a second's commitment to the direction already chosen.
 #define MOB_TURN_COOLDOWN 20u    // ticks: one second at 20 Hz
 #define MOB_TURN_BIG      0.7f   // radians: about 40 degrees
+
+// --- Coprocessor routes (claudeplans/pathfinding.md) ---------------------
+
+// Nobody this creature is trying to reach.
+#define MOB_ROUTE_NONE 0xFFFFFFFFu
+
+// HOW CLOSE TO A WAYPOINT counts as having arrived at it.
+//
+// Three quarters of a block, which is a body's width: a 0.9-wide cow is
+// already touching the cell it is walking to at that distance, and asking it
+// to reach the exact centre of a cell is how a creature spends a second
+// nudging against the corner of the block it is standing on. Waypoints are
+// cell centres, so this is the distance from the body to the middle of the
+// cell it is in or the next one over.
+#define MOB_ROUTE_ARRIVE 0.75f
 
 // HOW FAR AN ANIMAL IN THE WATER LOOKS FOR DRY LAND. Six blocks was the
 // width of a pond it could not see out of; ten is far enough to cross

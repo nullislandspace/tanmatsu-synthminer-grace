@@ -43,6 +43,7 @@
 #include "game/input.h"
 #include "game/interact.h"
 #include "game/membench.h"
+#include "game/pathfind.h"
 #include "game/player.h"
 #include "game/replay.h"
 #include "items/item_entity.h"
@@ -351,6 +352,14 @@ static double s_replay_t0;
 // This run is a replay scene: the player keeps the camera even under a
 // test, since the replay is itself the reproducible thing a test wants.
 static bool   s_in_replay;
+// This run is the `play` scene: a real world, a real player camera and a
+// scripted walk, so a test can run THE SIMULATION -- the ticks, the animals
+// and the coprocessor routes -- with nobody at the keyboard. Every other
+// scene is a camera; this one is a game (claudeplans/pathfinding.md, U-11).
+static bool   s_in_play;
+static bool   s_play_seeded;  // the animals are placed once, when the player lands
+static int    s_play_tick;    // where in the walk pattern this tick is
+static bool enter_play(void);
 static bool enter_replay(void);
 static bool run_savecheck(void);
 static bool enter_bench(bool generate);
@@ -515,6 +524,7 @@ static struct {
 static bool content_select(char const* name) {
     if (name == NULL) return false;
     s_fl_scene = false;
+    s_in_play  = false;  // every scene but "play" is a camera again
     // Any scene may be asked for in a language: `scene=menu_settings.de`.
     // It lasts for this run, like the other scene options, and never
     // reaches settings.txt -- it is here so a screenful of Bulgarian can
@@ -609,6 +619,33 @@ static bool content_select(char const* name) {
         s_force_fullres  = strstr(name, "_fullres") != NULL;
         chunkmesh_set_lighting(!s_force_nolight);
         return enter_flight();
+    }
+    // "play" -- the game, not a camera: a scratch world, the player on foot
+    // at their spawn, a handful of animals placed around them, and a scripted
+    // walk. It is the only scene that runs the simulation, which makes it the
+    // only scene that can show the coprocessor routes working (or not) from
+    // the console alone: `make cycle TEST="perf scene=play secs=20"`.
+    // Options: _near / _medium / _far for the view distance.
+    if (strcmp(name, "play") == 0 || strncmp(name, "play_", 5) == 0) {
+        static char scene[48];
+        snprintf(scene, sizeof(scene), "%s", name);
+        s_content        = scene;
+        s_content_t0     = showtime_now();
+        s_time_off       = s_content_t0;
+        s_flying         = false;  // on foot: the player walks where they stand
+        s_fl_scene       = false;
+        s_bench_scene    = false;
+        s_bench_gen      = false;
+        s_force_third    = false;
+        s_force_left     = false;
+        s_force_view     = strstr(name, "_medium") ? 1 : strstr(name, "_far") ? 2 : 0;
+        s_force_noclouds = strstr(name, "_noclouds") != NULL;
+        s_force_nolight  = strstr(name, "_nolight") != NULL;
+        s_force_fullres  = strstr(name, "_fullres") != NULL;
+        s_play_seeded    = false;
+        s_play_tick      = 0;
+        chunkmesh_set_lighting(!s_force_nolight);
+        return enter_play();
     }
     // "menu_<screen>" -- the title with one menu screen open over it.
     // An underscore, not a colon: the scene name is part of the shot's
@@ -1118,6 +1155,14 @@ static void on_init(void* user) {
     }
 
     log_memory("title ready");
+
+    // THE COPROCESSOR'S PROGRAM, loaded last, from the app's own directory
+    // (claudeplans/pathfinding.md). It is a file on the card and not a byte
+    // array in app.so, so it is the one part of the app that can be missing --
+    // an old install, a card that never had `make install` run on it -- and the
+    // one part whose absence must not matter: this logs why and the game plays
+    // exactly as it did before pathfinding existed.
+    pathfind_boot();
 }
 
 // --- Changing worlds ------------------------------------------------------
@@ -1500,6 +1545,153 @@ static bool enter_replay(void) {
     start_loading(st.x, st.z, APP_PLAY, "Loading replay", LOAD_GATE_ALL);
     s_in_replay = true;
     return true;
+}
+
+// --- The `play` scene -------------------------------------------------
+//
+// A scratch world of a fixed seed -- the same terrain and the same herd
+// rolls every run -- with the player ON FOOT at their spawn instead of a
+// camera flying over it.
+//
+// WHY IT EXISTS. Every other scene is a camera, and a camera has no ticks:
+// on_update's simulation branch only runs for the player's own camera, so no
+// test could ever reach mob_tick(), and through it the coprocessor routes
+// (claudeplans/pathfinding.md). Before this scene the only way to watch the
+// LP core solve anything was to hold the badge in your hand and walk, which
+// is exactly the thing nobody is doing when the build is broken.
+#define PLAY_SEED    0x51A7C0u
+#define PLAY_SPAWN_X 8.5
+#define PLAY_SPAWN_Z 8.5
+
+static bool enter_play(void) {
+    drain_and_clear();
+    title_end();
+    worldstore_open_scratch(PLAY_SEED, &s_meta, &s_saved);
+    s_meta.time_of_day = TITLE_TIME;  // a morning: the animals are about
+    chunk_worker_set_world(PLAY_SEED, s_meta.farlands_x);
+    sm_view_t const pv = sm_view_preset(view_setting());
+    chunk_render_set_view(&pv);
+    item_entity_reset();
+    mob_reset();
+    player_reset(&s_player);
+    s_saved.x      = PLAY_SPAWN_X;
+    s_saved.z      = PLAY_SPAWN_Z;
+    s_saved.yaw    = 0.0f;
+    s_saved.placed = false;  // settle_player puts them on the ground (D-26)
+    s_player.yaw   = 0.0f;
+    s_player_ready = false;
+    input_feed(0);
+    tick_reset(&s_tick, showtime_now());
+    tick_freeze(&s_tick, true);
+    s_cam_mode = CAM_PLAYER;
+    menu_close();
+    // Nine chunks, not the whole view -- the opposite of the other test
+    // scenes, and deliberately so. Those are cameras that may look anywhere
+    // in a frame; this is a player who walks, and a walk does not need the
+    // far half of the world before its first step. What it does need is the
+    // ground the animals are placed on, and they are placed within five
+    // blocks of the spawn, well inside nine chunks. It is also the difference
+    // between the play scene running on the emulator in a few seconds and
+    // spending its whole time budget loading.
+    start_loading(PLAY_SPAWN_X, PLAY_SPAWN_Z, APP_PLAY, "Loading the play world", LOAD_GATE_3X3);
+    s_in_play = true;
+    return true;
+}
+
+// THE PLAY SCENE'S ANIMALS, placed by hand rather than left to the herd
+// rolls.
+//
+// WHY BY HAND. Whether a cow happens to stand near the spawn is a fact about
+// the seed, not about the test, and a run that lands on empty grass proves
+// nothing about routes. Placing them makes the scene mean the same thing
+// every time -- and it puts animals in the two intents pathfinding exists
+// for: two cows in the mood for each other (MOB_SEEK) and the rest following
+// the wheat in the player's hand (MOB_FOLLOW). One of each is what the LP
+// core is being asked to do, and both at once is what the report shows.
+static void play_seed_animals(void) {
+    struct {
+        int16_t dx, dz;
+        uint8_t kind;
+        bool    love;
+    } const SPOTS[] = {
+        {3, 2, MOB_COW, true},
+        {-3, 3, MOB_COW, true},   // ... so the two cows walk to each other
+        {2, -4, MOB_PIG, false},  // ... and the pigs walk to the wheat
+        {-4, -2, MOB_PIG, false},
+        {5, 1, MOB_SHEEP, false},
+    };
+
+    int32_t const px = (int32_t)floor(s_player.body.x), pz = (int32_t)floor(s_player.body.z);
+    int           n  = 0;
+    for (size_t i = 0; i < sizeof SPOTS / sizeof SPOTS[0]; i++) {
+        int32_t const bx = px + SPOTS[i].dx, bz = pz + SPOTS[i].dz;
+        int const     gy = world_ground(bx, bz);
+        if (gy <= 0 || gy >= CH_H - 2) continue;  // a column with nowhere to stand
+        int const idx = mob_spawn(SPOTS[i].kind, (double)bx + 0.5, (double)gy, (double)bz + 0.5, false);
+        if (idx < 0) continue;
+        mob_t* m = mob_at_mut(idx);
+        if (SPOTS[i].love) m->love = MOB_LOVE_TICKS;  // thirty seconds of intent
+        n++;
+    }
+
+    // The player holds wheat, which is what a cow and a sheep will follow
+    // anywhere (MOBS[].feed in mob.c) and therefore what makes MOB_FOLLOW a
+    // thing at all. Without it the animals stand about and nothing is asked.
+    s_player.inv.slot[0]  = (inv_slot_t){ITEM_WHEAT, 64, 0};
+    s_player.inv.selected = 0;
+
+    ESP_LOGI(TAG, "play: %d animals around the spawn, the player holds wheat", n);
+    pathfind_report("play");  // the coprocessor's state, at the moment it starts mattering
+}
+
+// THE PLAY SCENE'S DIAGNOSTIC, every five seconds of the walk.
+//
+// WHY IT IS HERE AND NOT ONLY IN pathfind.c. A coprocessor that was never
+// asked and a coprocessor that was asked and answered wrong both look like
+// animals walking normally, and the counters alone cannot tell the two
+// apart: submits=0 means "nothing wanted a route", which is true for a herd
+// of contented cows AND for a broken bring-up. The animals' own intents are
+// the missing half -- MOB_SEEK and MOB_FOLLOW are exactly the intents
+// pathfind.c asks a route for, so seeing them and still seeing submits=0 is
+// a bug, and seeing MOB_WANDER only means the scene asked for nothing.
+static void play_report(void) {
+    static char const* const INTENTS[] = {"stand", "wander", "flee", "follow", "seek", "hunt"};
+    for (int i = 0; i < MOB_MAX; i++) {
+        mob_t const* m = mob_at(i);
+        if (!m->alive) continue;
+        char const* intent = (m->intent < sizeof INTENTS / sizeof INTENTS[0]) ? INTENTS[m->intent] : "?";
+        ESP_LOGI(TAG, "play: %s id=%u intent=%s route=%u goal=%u at %.1f,%.1f,%.1f", mob_def(m->kind)->name,
+                 (unsigned)m->id, intent, (unsigned)m->route_left, (unsigned)m->route_goal, m->body.x, m->body.y,
+                 m->body.z);
+    }
+    pathfind_report("play");
+}
+
+// THE SCRIPTED WALK: forward, a quarter turn, forward again. A player who
+// MOVES, because a goal that never moves is a route that never has to be
+// re-found, and re-finding is the half of the feature a still camera cannot
+// show. LOOK_RATE is 0.11 rad a tick, so fourteen ticks is a right angle;
+// 256 ticks is 12.8 s of pattern, walked until the test stops it.
+static sm_actions_t play_input(int tick) {
+    static struct {
+        sm_actions_t mask;
+        int          ticks;
+    } const WALK[] = {
+        {1u << SM_FORWARD, 50},
+        {1u << SM_LOOK_LEFT, 14},
+        {1u << SM_FORWARD, 50},
+        {1u << SM_LOOK_RIGHT, 14},
+        {1u << SM_FORWARD, 50},
+        {1u << SM_LOOK_RIGHT, 14},
+        {1u << SM_FORWARD, 50},
+        {1u << SM_LOOK_LEFT, 14},
+    };
+    int t = tick % 256;
+    for (size_t i = 0; i < sizeof WALK / sizeof WALK[0]; i++) {
+        if (t < WALK[i].ticks) return WALK[i].mask;
+        t -= WALK[i].ticks;
+    }
+    return 0;  // unreachable; the table adds up to 256
 }
 
 // Write everything the open world owns: the player, and every resident
@@ -1968,6 +2160,13 @@ static void use_bed(int32_t x, int32_t y, int32_t z) {
 }
 
 static void start_loading(double wx, double wz, app_state_t next, char const* what, load_gate_t gate) {
+    // Stop asking the coprocessor for routes the moment the world starts
+    // changing under it (claudeplans/pathfinding.md). Every world change in this
+    // app goes through here -- title, world, crossing, death, replay -- so this
+    // is the one place that can promise the LP core is asleep while the chunk
+    // store is being swapped out, and that no answer to a request about the
+    // world the player is leaving arrives in the world he is entering.
+    pathfind_set_active(false);
     // A test that sets the clock needs the whole view present, because a
     // frame it photographs may look anywhere (D-59). Its reproducibility
     // beats a fast entry it is not timing.
@@ -2370,6 +2569,14 @@ static void settle_player(cam_mode_t mode) {
         if (!exact) player_spawn(&s_player, s_saved.x, s_saved.z, s_player.yaw);
         s_player_ready = true;
         ESP_LOGI(TAG, "player standing at %.1f, %.1f, %.1f", s_player.body.x, s_player.body.y, s_player.body.z);
+        // The play scene's animals, once, on the ground that has just
+        // arrived. Here and not in enter_play because they are placed with
+        // world_ground(), which answers 0 for a chunk that is not resident
+        // yet -- and a cow in the air is a cow that falls.
+        if (s_in_play && !s_play_seeded) {
+            s_play_seeded = true;
+            play_seed_animals();
+        }
     }
 }
 
@@ -2395,6 +2602,15 @@ static void on_update(float dt, void* user) {
     (void)user;
     showtime_frame();
     devtest_update();
+    // THE COPROCESSOR RUNS WHILE THE GAME LOOP RUNS, AND NOWHERE ELSE
+    // (claudeplans/pathfinding.md). A menu pauses the world, and a low power
+    // core solving routes for a paused world is a core writing waypoints
+    // nobody will read into a mailbox the next world then misreads; the title,
+    // the loading screens and the free camera are the same case. Cheap to ask
+    // every frame -- pathfind_set_active does nothing when the answer has not
+    // changed -- and asked here rather than at each of the five places the game
+    // changes state, so there is one rule instead of five chances to forget one.
+    pathfind_set_active(s_app == APP_PLAY && s_cam_mode == CAM_PLAYER && !menu_active());
     // The music's long silences are counted in real seconds, not ticks:
     // it is not part of the world and a paused game should not freeze
     // mid-piece. Reads the card when a new piece is due, which is why it
@@ -2521,7 +2737,10 @@ static void on_update(float dt, void* user) {
         return;
     }
 
-    cam_mode_t const mode = devtest_running() && !s_in_replay ? CAM_SCRIPTED : s_cam_mode;
+    // A test drives the camera as a scripted flight -- except on the two
+    // scenes whose whole point is the player's own camera: a replay, which is
+    // a recorded walk, and `play`, which is the simulation itself.
+    cam_mode_t const mode = devtest_running() && !s_in_replay && !s_in_play ? CAM_SCRIPTED : s_cam_mode;
     s_cam_effective       = mode;
     settle_player(mode);
 
@@ -2581,6 +2800,12 @@ static void on_update(float dt, void* user) {
                 if (!replay_next(&m, &gy, &gp)) ESP_LOGI(TAG, "replay finished after %d ticks", replay_length());
                 mask = input_feed(m);
                 input_gyro_set_owed(gy, gp);
+            } else if (s_in_play && devtest_running()) {
+                // The scripted walk, so the scene is reproducible with
+                // nobody at a keyboard: the same ticks, the same turns, the
+                // same world. Through input_feed() rather than the keyboard
+                // path so the edge detection is the same one a replay gets.
+                mask = input_feed(play_input(s_play_tick++));
             } else {
                 mask = input_sample();
                 if (replay_recording()) {
@@ -2608,6 +2833,21 @@ static void on_update(float dt, void* user) {
             // is burning, the composter that has finished, the cheese
             // that has turned while nobody was looking.
             blockent_tick((uint32_t)s_meta.time_of_day);
+            // THE ROUTES, before the creatures that walk them. pathfind_update
+            // collects the answer the low power core sent and puts its waypoints
+            // on the creature that asked, then hands the next creature that needs
+            // a route to the coprocessor (claudeplans/pathfinding.md). Before
+            // mob_tick and not after, because the waypoints are what the
+            // creatures are about to walk on: asking afterwards would make every
+            // route one tick stale and every animal start each route standing
+            // still. It never blocks -- a search takes the other core milliseconds
+            // and this only looks at whether an answer has arrived.
+            pathfind_update(&s_player.body, (uint32_t)s_meta.time_of_day);
+            // The play scene reports on its own clock, five seconds apart:
+            // it is the scene that exists to show the coprocessor working,
+            // and the game's own ten-second cadence is too coarse for a test
+            // that only runs for twenty.
+            if (s_in_play && (s_play_tick % 100) == 0) play_report();
             // THE ANIMALS, before the player moves: they read where he
             // was last tick, which is what every other creature in
             // every other game does and what keeps the order fixed for

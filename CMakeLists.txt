@@ -69,6 +69,12 @@ set(APP_SOURCES
     main/game/forge.c
     main/game/food.c
     main/game/mob.c
+    # THE HP HALF OF THE COPROCESSOR PATHFINDING (claudeplans/pathfinding.md):
+    # it samples the world, fills the mailbox and puts the waypoints on the
+    # creature. The SEARCH is not in this list on purpose -- main/game/
+    # pathfind_core.c is compiled for the low power core by tools/build_ulp.sh
+    # and by the host check, and app.so never searches anything.
+    main/game/pathfind.c
     main/game/fishing.c
     main/game/input.c
     main/game/player.c

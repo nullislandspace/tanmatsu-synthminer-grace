@@ -224,6 +224,10 @@ int mob_spawn(uint8_t kind, double x, double y, double z, bool baby) {
     m->id      = s_next_id++;
     m->baby    = baby;
     m->yaw     = 0.0f;
+    // Nobody it is trying to reach, until something puts it in the mood to
+    // walk somewhere on purpose. Zero would mean "the player", which is what
+    // a fresh spawn most definitely is not doing.
+    m->route_goal = MOB_ROUTE_NONE;
     s_live++;
     return (int)(m - s_pool);
 }
@@ -872,6 +876,34 @@ int mob_tick(uint32_t now, phys_body_t* player, uint16_t held) {
         }
         if (m->intent_for > 0) m->intent_for--;
 
+        // WHO IT IS WALKING TO, recorded for game/pathfind.c.
+        //
+        // Recorded here, at the moment the intent is decided, because this is
+        // the only place that knows which of these it is after: the mate it
+        // found, the creature it is angry at, the player holding the potato.
+        // pathfind.c cannot work it out for itself -- it would have to
+        // duplicate partner_for() and choose_target(), and the two answers
+        // would drift apart.
+        //
+        // An id and not an index (see mob_t::route_goal), and 0 for the
+        // player, who is not in the pool. Anything that is not walking
+        // somewhere on purpose -- standing, ambling, running away -- says
+        // nobody, which is what drops the route it may still be holding.
+        switch (m->intent) {
+            case MOB_HUNT:
+                m->route_goal = (m->target_kind == MOB_TARGET_MOB) ? m->target_id : 0u;
+                break;
+            case MOB_SEEK:
+                m->route_goal = (mate != NULL) ? mate->id : MOB_ROUTE_NONE;
+                break;
+            case MOB_FOLLOW:
+                m->route_goal = 0u;
+                break;
+            default:
+                m->route_goal = MOB_ROUTE_NONE;
+                break;
+        }
+
         // A TAMED DOG LEFT TOO FAR BEHIND COMES BACK. Without it, one
         // cliff or one closed door and the dog is gone for good --
         // which is a pet that punishes you for having one.
@@ -889,6 +921,13 @@ int mob_tick(uint32_t now, phys_body_t* player, uint16_t held) {
         float speed = 0.0f;
         float yaw   = m->yaw;
 
+        // IS IT WALKING A ROUTE (claudeplans/pathfinding.md). One flag for the
+        // three places below that behave differently when the answer to "how do
+        // I get there" has already been worked out somewhere else: it does not
+        // swim for the shore on a hunch, it does not refuse the way ahead, and
+        // it faces the next waypoint instead of the destination.
+        bool const routed = m->route_left > 0;
+
         // IN THE WATER AND NOT MEANING TO BE: swim for the shore. See
         // shore_dir -- the rule that keeps them out is about choosing,
         // and plenty of things put an animal in a lake without it
@@ -898,7 +937,13 @@ int mob_tick(uint32_t now, phys_body_t* player, uint16_t held) {
         // water: the shore is the thing an animal is saved by, and a mob
         // that swam off to the bank the moment you stepped into a stream
         // would be a mob that cannot be followed down one.
-        if (afloat(m) && m->intent != MOB_FOLLOW && m->intent != MOB_HUNT) {
+        //
+        // AND NOT AT ALL WHEN IT HAS A ROUTE: the route was searched with this
+        // creature in this water, at the price this kind of creature pays for
+        // water, and it already knows where the bank is. Getting out of a lake
+        // is exactly the problem a search is good at and a rule about looking
+        // for dry land in six blocks is not.
+        if (afloat(m) && !routed && m->intent != MOB_FOLLOW && m->intent != MOB_HUNT) {
             float const to_land = shore_dir(m);
             if (to_land >= 0.0f) {
                 // THE TURN IS RATIONED and the swim is not: if it may not
@@ -949,6 +994,22 @@ int mob_tick(uint32_t now, phys_body_t* player, uint16_t held) {
                 break;
             default: break;
         }
+        // A ROUTE OVERRIDES THE STRAIGHT LINE. Facing the player or the mate is
+        // what this file does when it has nothing better to go on; when the
+        // coprocessor has found a way round the pond, the way round is the way
+        // it walks.
+        //
+        // NOT THROUGH face(). The turn rationing exists to stop an animal
+        // flipping 180 degrees a frame between two equally near shores, and a
+        // waypoint is not a flip -- it is the direction it was already going,
+        // corrected by a few degrees a tick. face() would also REFUSE a turn
+        // for a second after a big one, which is a mob walking into a wall
+        // because it was not allowed to look away from it.
+        if (routed) {
+            yaw   = (float)atan2(m->route_x - (float)m->body.x, m->route_z - (float)m->body.z);
+            m->yaw = yaw;
+        }
+
         // A calf is quicker on its feet and shorter in the stride; the
         // net effect is that it keeps up with its mother.
         if (m->baby) speed *= 1.1f;
@@ -975,7 +1036,15 @@ int mob_tick(uint32_t now, phys_body_t* player, uint16_t held) {
             // what makes the Deep Mine's lakes walls, and a player who
             // can lead a pack to the edge of one and stand on the far
             // side of it has a plan that does not need a sword.
-            if (!reckless && hazard_ahead(m, sx, sz)) {
+            // AND NOT AT ALL WHEN IT HAS A ROUTE. hazard_ahead() is a probe of
+            // the one cell in front of the body, and it is the right tool for a
+            // creature choosing a direction by itself. A route is not that: the
+            // map it was searched over already says which cells are lava, which
+            // are fences, how far down a fall is and what water costs this kind
+            // of animal, and refusing the next cell of it because a one-cell
+            // probe is more cautious than the search is how a mob ends up
+            // pressed against a wall it had a way around.
+            if (!reckless && !routed && hazard_ahead(m, sx, sz)) {
                 // Turn away -- but only if it is allowed to turn. Without
                 // the ration this fired every tick at the lip of a drop
                 // and the animal shivered in place (F-139).
@@ -1008,6 +1077,25 @@ int mob_tick(uint32_t now, phys_body_t* player, uint16_t held) {
             // anything swimming does.
             m->body.vy = MOB_SWIM_CLIMB;
         }
+        // ARRIVED AT THE WAYPOINT (claudeplans/pathfinding.md). Horizontal
+        // distance only: a waypoint is a cell the body walks across, and its
+        // height is whatever the ground there turns out to be, so a creature
+        // that had to hop one block up to stand in the cell it was heading for
+        // is standing in it -- asking it to also land on the exact centre of
+        // that cell is how a mob spends a second nudging against a corner.
+        //
+        // SET AND FORGOTTEN. This file does not act on it: game/pathfind.c
+        // hands over the next waypoint on its next update, which is what makes
+        // "a creature re-asks once, when it has walked onto the first waypoint"
+        // the rule instead of a hope. Nothing here re-solves a route.
+        if (routed) {
+            double const rx = (double)m->route_x - m->body.x;
+            double const rz = (double)m->route_z - m->body.z;
+            if (rx * rx + rz * rz < (double)MOB_ROUTE_ARRIVE * (double)MOB_ROUTE_ARRIVE) {
+                m->route_reached = 1;
+            }
+        }
+
         if (wet) {
             // Swim up, then let the WATER's gravity and drag act rather
             // than the air's: one without the other is what sank them.

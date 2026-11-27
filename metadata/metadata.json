@@ -29,6 +29,10 @@
           "target_file": "app.so"
         },
         {
+          "source_file": "ulp/pathfind.bin",
+          "target_file": "ulp/pathfind.bin"
+        },
+        {
           "source_file": "textures/barrel_side.png",
           "target_file": "textures/barrel_side.png"
         },
