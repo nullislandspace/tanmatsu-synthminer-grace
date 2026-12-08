@@ -61,6 +61,16 @@ degrees and the view turns thirty degrees; tip it back and you look up.
 The arrow keys keep working alongside it — the two add together, so you can lean
 for the big movements and nudge with a key.
 
+## A USB mouse
+
+A mouse in the Tanmatsu's USB-A port does the same job as the gyroscope, only steadier:
+it turns the view, its left button is **Break** and its right is **Use**. There is nothing
+to switch on, and the arrow keys keep working alongside it.
+
+*Settings → Controls → Mouse sensitivity* is how far a movement turns the view. **50** is
+where a new card starts; **90** is sharp — about half a turn for five hundred counts of
+mouse — and **0** leaves the mouse its two buttons and nothing else.
+
 ## The HUD
 
 Along the bottom of the screen, from the middle outwards:

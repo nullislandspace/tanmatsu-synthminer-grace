@@ -534,9 +534,9 @@ static void update_language(void) {
     }
 }
 
-// Rows: the gyroscope checkbox (first, as in synthracer), every action,
-// then "Reset to defaults", then "Back".
-#define CONTROLS_FIRST_KEY 1
+// Rows: the gyroscope checkbox (first, as in synthracer), the mouse
+// sensitivity slider, every action, then "Reset to defaults", then "Back".
+#define CONTROLS_FIRST_KEY 2
 #define CONTROLS_ROWS      (CONTROLS_FIRST_KEY + SM_ACTION_COUNT + 2)
 
 static void update_controls(void) {
@@ -544,6 +544,11 @@ static void update_controls(void) {
     nav(cur, CONTROLS_ROWS);
     if ((s_act & (ACT_OK | ACT_LEFT | ACT_RIGHT)) && *cur == 0) {
         settings_set_gyro(!settings_gyro());
+    } else if (*cur == 1) {
+        // A slider, changed with left / right as every other slider in these
+        // menus is. Enter does nothing: there is nothing to confirm.
+        int const step = (s_act & ACT_RIGHT) ? SE_HW_VOLUME_STEP_PCT : (s_act & ACT_LEFT) ? -SE_HW_VOLUME_STEP_PCT : 0;
+        if (step != 0) settings_set_mouse_sensitivity(pct_step(settings_mouse_sensitivity(), step));
     } else if (s_act & ACT_OK) {
         int const key = *cur - CONTROLS_FIRST_KEY;
         if (key < SM_ACTION_COUNT) {
@@ -947,6 +952,9 @@ void menu_draw(pax_buf_t* fb) {
             rows[0].label   = T(SM_STR_CONTROLS_GYRO);
             rows[0].kind    = SE_MENU_VAL_CHECK;
             rows[0].checked = settings_gyro();
+            rows[1].label     = T(SM_STR_CONTROLS_MOUSE);
+            rows[1].kind      = SE_MENU_VAL_RANGE;
+            rows[1].range_pct = settings_mouse_sensitivity();
             for (int a = 0; a < SM_ACTION_COUNT; a++) {
                 se_menu_row_t* r = &rows[CONTROLS_FIRST_KEY + a];
                 r->label         = input_action_label((sm_action_t)a);

@@ -90,10 +90,27 @@ sm_actions_t input_pressed(void);
 // cursor keys keep working alongside: the two deltas add.
 void input_gyro_frame(float dt, bool on);
 
-// The gyroscope turn owed to the next tick, radians: read it to record
-// it, set it to replay one.
+// The turn owed to the next tick, radians. The gyroscope and the mouse
+// both add to it, which is what lets a replay record one look stream no
+// matter how the player produced it: read it to record it, set it to
+// replay one.
 void input_gyro_owed(float* dyaw, float* dpitch);
 void input_gyro_set_owed(float dyaw, float dpitch);
+
+// A USB mouse in the graceloader's USB-A port (gl_input.h). Called once a
+// FRAME with the same `on` input_gyro_frame gets: while the player is the
+// one looking, its movement is added to the owed turn above; while
+// somebody else is, it is thrown away, so coming back from the inventory
+// does not snap the view to where the mouse drifted. Its buttons arrive
+// through input_sample() as SM_ATTACK (left) and SM_USE (right), held or
+// tapped exactly like the keys they stand for. Returns whether a mouse is
+// plugged in.
+//
+// `sensitivity_pct` is Settings -> Controls -> Mouse sensitivity
+// (settings.h): a percentage of the mark the mouse shipped with, so the
+// caller does not have to know what a mouse count is worth here and this
+// file does not have to know where the number came from.
+bool input_mouse_frame(bool on, uint8_t sensitivity_pct);
 
 // The look delta for this tick, in radians. The abstraction a mouse
 // will one day feed instead of the cursor keys; `mask` is the tick's

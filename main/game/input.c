@@ -152,6 +152,91 @@ void input_gyro_frame(float dt, bool on) {
     s_owed_pitch += dp;
 }
 
+// --- The mouse --------------------------------------------------------
+//
+// gl_input_read_mouse reports RUNNING TOTALS since boot, so the game
+// keeps the totals it read last time and takes the difference: movement is
+// never lost however far apart two frames are, and the same trick runs on
+// presses[], which COUNT clicks instead of reporting them -- a click that
+// began and ended between two frames still shows exactly once. Everything
+// here wraps, so every difference is taken in wrapping arithmetic.
+//
+// The signs come from the engine's own convention (flycam.c,
+// camera_build_basis): yaw turns right as it grows, and POSITIVE PITCH
+// LOOKS DOWN. A mouse counting right and down therefore needs neither
+// sign flipped.
+//
+// The gain at the mark the mouse shipped with -- MOUSE_MARK, 90% on the menu's
+// scale: measured on the badge, half a turn in about 500 counts, and sharp.
+// The setting is a percentage OF THAT MARK, so 50 (the default) turns half as
+// far for the same movement, 100 is exactly what the mouse did before there
+// was a setting, and 0 leaves the mouse its buttons only.
+#define MOUSE_MARK         90
+#define MOUSE_GAIN_AT_MARK 0.006f
+#define MOUSE_MAX_STEP     0.6f  // one frame's turn, capped exactly as the gyroscope's is
+
+static bool    s_mouse_seen;             // the connection has been logged
+static bool    s_mouse_looking;          // its buttons count this frame
+static uint8_t s_mouse_buttons;          // held now
+static uint8_t s_mouse_edges;            // clicks owed to the next sample
+static uint8_t s_mouse_presses[3];       // left, right, middle, as last read
+static int32_t s_mouse_x, s_mouse_y;     // the totals as of the last frame
+
+bool input_mouse_frame(bool on, uint8_t sensitivity_pct) {
+    gl_input_mouse_t m;
+    if (gl_input_read_mouse(&m) != ESP_OK || !m.connected) {
+        s_mouse_looking = false;
+        s_mouse_buttons = 0;
+        s_mouse_edges   = 0;
+        return false;
+    }
+    if (!s_mouse_seen) {
+        s_mouse_seen = true;
+        ESP_LOGI("input", "USB mouse: it turns the view, left is Break and right is Place");
+    }
+
+    s_mouse_buttons = m.buttons;
+    uint8_t edges   = 0;
+    for (int i = 0; i < 3; i++) {
+        if (m.presses[i] != s_mouse_presses[i]) {
+            s_mouse_presses[i] = m.presses[i];
+            edges |= (uint8_t)(1u << i);
+        }
+    }
+
+    // Somebody else is looking: the inventory, a pause, the free camera, a
+    // replay. The mouse has still moved, so the baseline has to follow it
+    // -- otherwise the first tick after coming back would turn the view by
+    // everything the mouse drifted through while nobody was looking.
+    if (!on) {
+        s_mouse_looking = false;
+        s_mouse_edges   = 0;
+        s_mouse_x       = m.x;
+        s_mouse_y       = m.y;
+        return true;
+    }
+
+    int32_t const dx  = (int32_t)((uint32_t)m.x - (uint32_t)s_mouse_x);
+    int32_t const dy  = (int32_t)((uint32_t)m.y - (uint32_t)s_mouse_y);
+    s_mouse_x         = m.x;
+    s_mouse_y         = m.y;
+
+    float const gain = MOUSE_GAIN_AT_MARK * (float)sensitivity_pct / (float)MOUSE_MARK;
+
+    float turn_yaw   = (float)dx * gain;
+    float turn_pitch = (float)dy * gain;
+    if (turn_yaw > MOUSE_MAX_STEP) turn_yaw = MOUSE_MAX_STEP;
+    if (turn_yaw < -MOUSE_MAX_STEP) turn_yaw = -MOUSE_MAX_STEP;
+    if (turn_pitch > MOUSE_MAX_STEP) turn_pitch = MOUSE_MAX_STEP;
+    if (turn_pitch < -MOUSE_MAX_STEP) turn_pitch = -MOUSE_MAX_STEP;
+
+    s_mouse_looking = true;
+    s_mouse_edges   = edges;
+    s_owed_yaw += turn_yaw;
+    s_owed_pitch += turn_pitch;
+    return true;
+}
+
 void input_init(void) {
     // No NVS namespace: the engine keeps the bindings in memory, and
     // settings.c saves them to the SD card with everything else (D-67).
@@ -222,6 +307,18 @@ sm_actions_t input_sample(void) {
         uint16_t const sc = se_bindings_get(a);
         if (held_sc(sc) || held_nav(nav_for(sc))) m |= (sm_actions_t)1u << a;
     }
+    // THE MOUSE BUTTONS, which are not keys and so never pass through a
+    // binding: left is Break and right is Place, the two actions those
+    // names were chosen for. A held button is held; s_mouse_edges is a
+    // click that began and ended between two samples, which the held mask
+    // alone would never have seen. It is spent by ONE sample, so a tap
+    // reads as one press instead of as a key that has stuck down.
+    if (s_mouse_looking) {
+        uint8_t const mb = s_mouse_buttons | s_mouse_edges;
+        s_mouse_edges    = 0;
+        if (mb & GL_INPUT_MOUSE_LEFT) m |= (sm_actions_t)1u << SM_ATTACK;
+        if (mb & GL_INPUT_MOUSE_RIGHT) m |= (sm_actions_t)1u << SM_USE;
+    }
     s_pressed = m & ~s_last;
     s_last    = m;
     return m;
@@ -251,7 +348,8 @@ void input_look(sm_actions_t mask, float* dyaw, float* dpitch) {
     float const x = (act_held(mask, SM_LOOK_RIGHT) ? 1.0f : 0.0f) - (act_held(mask, SM_LOOK_LEFT) ? 1.0f : 0.0f);
     // Positive pitch looks DOWN (raycast.h), so "look up" is negative.
     float const y = (act_held(mask, SM_LOOK_DOWN) ? 1.0f : 0.0f) - (act_held(mask, SM_LOOK_UP) ? 1.0f : 0.0f);
-    // The keys, plus whatever the badge turned since the last tick.
+    // The keys, plus whatever the badge turned or the mouse moved since
+    // the last tick.
     if (dyaw != NULL) *dyaw = x * LOOK_RATE + s_owed_yaw;
     if (dpitch != NULL) *dpitch = y * LOOK_RATE + s_owed_pitch;
     s_owed_yaw = s_owed_pitch = 0.0f;

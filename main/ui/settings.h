@@ -43,7 +43,8 @@
 
 // Read settings.txt from `dir` (SM_DATA_DIR, datadir.h). Missing
 // keys keep their defaults (English, near, textured, half resolution,
-// music and effects on, gyroscope off, every key its default binding).
+// music and effects on, gyroscope off, mouse at half, every key its
+// default binding).
 // Call once at boot, AFTER input_init(): the key bindings it restores are
 // the ones input_init registered.
 void settings_load(char const* dir);
@@ -117,6 +118,16 @@ void    settings_set_sfx_volume(uint8_t pct);
 // default; the cursor keys work either way.
 bool settings_gyro(void);
 void settings_set_gyro(bool on);
+
+// How much the mouse turns the view (input.h, input_mouse_frame), 0..100. It
+// is a percentage OF THE MARK THIS GAME SHIPPED WITH -- 90 on the menu's
+// scale, held by input.c because that is where a mouse count is worth
+// something: that gain was measured on the badge and is sharp, so a new
+// player gets half of it and can walk it up. 100 is what the mouse did before
+// there was a setting; 0 leaves it its two buttons and nothing else.
+#define SETTINGS_MOUSE_DEFAULT 50
+uint8_t settings_mouse_sensitivity(void);
+void    settings_set_mouse_sensitivity(uint8_t pct);
 
 // The crafting book makes missing ingredients first (the user's
 // checkbox; items/recipes.h). Toggled with Tab inside the book rather

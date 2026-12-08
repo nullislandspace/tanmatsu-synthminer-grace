@@ -29,6 +29,7 @@ static bool s_sfx      = true;
 static uint8_t s_music_vol = 100;  // per-class mix levels; the device volume is the badge's
 static uint8_t s_sfx_vol   = 100;
 static bool s_gyro     = false;
+static uint8_t s_mouse = SETTINGS_MOUSE_DEFAULT;  // a share of the shipped gain, see input.c
 static bool s_autocraft = true;  // on by default: it only ever does what you asked for
 static bool s_clouds   = true;
 static bool s_water    = true;   // transparent water: on for new cards AND for upgrades
@@ -72,6 +73,8 @@ static void apply_line(char* line) {
         s_sfx_vol = v > 100 ? 100 : (uint8_t)v;
     } else if (strcmp(key, "gyro") == 0) {
         s_gyro = v != 0;
+    } else if (strcmp(key, "mouse_sensitivity") == 0) {
+        s_mouse = v > 100 ? 100 : (uint8_t)v;
     } else if (strcmp(key, "autocraft") == 0) {
         s_autocraft = v != 0;
     } else if (strcmp(key, "clouds") == 0) {
@@ -125,9 +128,9 @@ void settings_save(void) {
     fprintf(f, "language=%s\n", i18n_language_code(i18n_language()));
     fprintf(f,
             "view=%d\ntextures=%d\nhalf_res=%d\nclouds=%d\nthird_person=%d\nleft_handed=%d\nmusic=%d\neffects=%d\n"
-            "music_volume=%u\neffects_volume=%u\ngyro=%d\nautocraft=%d\nwater_blend=%d\n",
+            "music_volume=%u\neffects_volume=%u\ngyro=%d\nmouse_sensitivity=%u\nautocraft=%d\nwater_blend=%d\n",
             s_view, s_textured, s_half, s_clouds, s_third, s_left, s_music, s_sfx, (unsigned)s_music_vol,
-            (unsigned)s_sfx_vol, s_gyro, s_autocraft, s_water);
+            (unsigned)s_sfx_vol, s_gyro, (unsigned)s_mouse, s_autocraft, s_water);
     for (int a = 0; a < SM_ACTION_COUNT; a++) {
         fprintf(f, KEY_PREFIX "%s=0x%04x\n", input_action_id((sm_action_t)a), (unsigned)input_key((sm_action_t)a));
     }
@@ -159,10 +162,10 @@ void settings_load(char const* dir) {
     audio_mixer_set_group_volume(SETTINGS_SFX_GROUP, s_sfx_vol);
     ESP_LOGI(TAG,
              "%s: language %s, view %d, textures %s, %s resolution, music %s (%u%%), effects %s (%u%%), "
-             "gyroscope %s",
+             "gyroscope %s, mouse %u%%",
              from ? from : "no settings file, defaults", i18n_language_code(i18n_language()), s_view,
              s_textured ? "on" : "off", s_half ? "half" : "full", s_music ? "on" : "off", (unsigned)s_music_vol,
-             s_sfx ? "on" : "off", (unsigned)s_sfx_vol, s_gyro ? "on" : "off");
+             s_sfx ? "on" : "off", (unsigned)s_sfx_vol, s_gyro ? "on" : "off", (unsigned)s_mouse);
 }
 
 // --- The values -------------------------------------------------------------
@@ -250,6 +253,17 @@ bool settings_gyro(void) {
 void settings_set_gyro(bool on) {
     if (on == s_gyro) return;
     s_gyro = on;
+    settings_save();
+}
+
+uint8_t settings_mouse_sensitivity(void) {
+    return s_mouse;
+}
+
+void settings_set_mouse_sensitivity(uint8_t pct) {
+    if (pct > 100) pct = 100;
+    if (pct == s_mouse) return;
+    s_mouse = pct;
     settings_save();
 }
 

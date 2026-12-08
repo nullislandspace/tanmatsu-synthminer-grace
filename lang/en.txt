@@ -81,6 +81,7 @@ language.title = Language
 
 controls.title = Controls
 controls.gyro = Gyroscope
+controls.mouse = Mouse sensitivity
 controls.reset = Reset to defaults
 controls.hint = up / down to choose, enter to change the key, esc to go back
 

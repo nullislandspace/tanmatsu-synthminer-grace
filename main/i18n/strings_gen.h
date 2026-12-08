@@ -54,6 +54,7 @@ typedef enum {
     SM_STR_LANGUAGE_TITLE,              // language.title
     SM_STR_CONTROLS_TITLE,              // controls.title
     SM_STR_CONTROLS_GYRO,               // controls.gyro
+    SM_STR_CONTROLS_MOUSE,              // controls.mouse
     SM_STR_CONTROLS_RESET,              // controls.reset
     SM_STR_CONTROLS_HINT,               // controls.hint
     SM_STR_GRAPHICS_TITLE,              // graphics.title

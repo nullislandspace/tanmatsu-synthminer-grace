@@ -2499,6 +2499,10 @@ static void on_update(float dt, void* user) {
     // The title has its own camera and its own world. It streams like
     // any other, which is the point: it is a real view of the game.
     if (s_app == APP_TITLE) {
+        // Nobody looks through the player's camera here, so the mouse only
+        // re-baselines: walking into the world must not begin by turning by
+        // however far the mouse travelled across the title screen.
+        input_mouse_frame(false, settings_mouse_sensitivity());
         double const       t = showtime_now() - s_title_t0;
         title_view_t const v = title_camera(t);
         // The chunks the letters stand in must exist before a letter
@@ -2524,6 +2528,12 @@ static void on_update(float dt, void* user) {
     cam_mode_t const mode = devtest_running() && !s_in_replay ? CAM_SCRIPTED : s_cam_mode;
     s_cam_effective       = mode;
     settle_player(mode);
+    // THE MOUSE, gated as the gyroscope below is: only the player's own view
+    // spends its movement, and every other camera -- free flight, a menu, a
+    // scripted devtest run -- re-baselines it so coming back does not snap
+    // the view to where the mouse drifted.
+    input_mouse_frame(mode == CAM_PLAYER && !menu_active() && s_player_ready && !s_player.inv.open &&
+                      !replay_playing(), settings_mouse_sensitivity());
 
     // Where the camera will be this frame decides what has to exist.
     if (mode == CAM_SCRIPTED) {
