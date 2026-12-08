@@ -11,6 +11,8 @@ badgelink
 esp-idf-tools
 esp-idf
 results/
+.IDF_PATH
+.IDF_TOOLS_PATH
 __pycache__/
 
 # Pulled off the badge by `make pullinfo`; overwritten every run.
